@@ -470,6 +470,61 @@ body::before {
         translate: var(--kb-x1, 0%) var(--kb-y1, 0%);
     }
 }
+#bgVideo {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s ease;
+}
+#bgDisplay.has-video #bgVideo {
+    display: block;
+}
+#bgDisplay.vid-on #bgVideo {
+    opacity: 1;
+}
+#bgDisplay.grade #bgVideo {
+    filter: saturate(1.15) contrast(1.06);
+}
+#imgModalVid {
+    width: 100%;
+    max-height: 58vh;
+    background: #000;
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+}
+.btn.vid-badge {
+    position: relative;
+}
+.btn.vid-badge::after {
+    content: "▶";
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    padding: 2px 3px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #fff;
+    font-size: 8px;
+    line-height: 1;
+}
+#soundModal {
+    display: none;
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(5, 5, 6, 0.78);
+    z-index: 2100;
+    justify-content: center;
+    align-items: center;
+    padding: 16px;
+    box-sizing: border-box;
+}
 #progressBar {
     position: fixed;
     left: 0;
@@ -1085,7 +1140,9 @@ footer img:active {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700&display=swap" rel="stylesheet">
-    <div id="bgDisplay" ondblclick="exitApp(event)"><div id="textDisplay"></div>
+    <div id="bgDisplay" ondblclick="exitApp(event)">
+<video id="bgVideo" muted loop playsinline preload="auto"></video>
+<div id="textDisplay"></div>
 <div id="titleDisplay"></div>
 <div id="progressBar"></div>
 </div>
@@ -1114,6 +1171,7 @@ footer img:active {
     <div class="sheet-box">
         <div class="sheet-caption" id="imgModalCaption"></div>
         <img id="imgModalPic" alt="Image de la ligne">
+        <video id="imgModalVid" controls playsinline preload="metadata" style="display:none"></video>
         <div class="sheet-actions">
             <button type="button" class="sheet-btn" onclick="changerImageModal()">Changer</button>
             <button type="button" class="sheet-btn" id="imgLinkBtn" onclick="lienImageModal()">Link</button>
@@ -1128,6 +1186,17 @@ footer img:active {
             <button type="button" class="sheet-btn" onclick="closeConfirm()">Annuler</button>
             <button type="button" class="sheet-btn" id="confirmMid" style="display:none"></button>
             <button type="button" class="sheet-btn danger" id="confirmOk">Supprimer</button>
+        </div>
+    </div>
+</div>
+<div id="soundModal">
+    <div class="sheet-box">
+        <div class="sheet-caption">Vidéo</div>
+        <div class="sheet-msg" id="soundMsg"></div>
+        <div class="sheet-actions">
+            <button type="button" class="sheet-btn" id="soundCancel">Annuler</button>
+            <button type="button" class="sheet-btn" id="soundNo">Sans le son</button>
+            <button type="button" class="sheet-btn primary" id="soundYes">Avec le son</button>
         </div>
     </div>
 </div>
@@ -1176,6 +1245,24 @@ let historyBusy = false;
 let toastTimer = null;
 const BLANK_KEY = 'img_blank_black';
 const IMG_FADE_MS = 300;
+const MEDIA_TYPES = {
+    flac: 'audio/flac',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    oga: 'audio/ogg',
+    opus: 'audio/ogg',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    weba: 'audio/webm',
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+    ogv: 'video/ogg',
+    '3gp': 'video/3gpp'
+};
 let addingRow = false;
 const OPT_KEY = 'multimediaAppOptions';
 let appOptions = {
@@ -1293,6 +1380,7 @@ async function purgeOrphanBlobs() {
     for (const seq of sequences) {
         if (seq.imgKey) used.add(seq.imgKey);
         if (seq.audioKey) used.add(seq.audioKey);
+        if (seq.vidKey) used.add(seq.vidKey);
     }
     const ambianceKey = localStorage.getItem('multimediaAppAmbianceKey');
     if (ambianceKey) used.add(ambianceKey);
@@ -1335,6 +1423,7 @@ async function ensureBlankImage() {
                 title: seq.title || "",
                 text: seq.text,
                 imgKey: seq.imgKey || null,
+                vidKey: seq.vidKey || null,
                 audioKey: seq.audioKey || null,
                 audioUrl: seq.audioUrl || null
             }));
@@ -1366,7 +1455,9 @@ async function ensureBlankImage() {
                         text: item.text || "",
                         imgKey: item.imgKey,
                         audioKey: item.audioKey,
+                        vidKey: item.vidKey || null,
                         imgUrl: null,
+                        vidUrl: null,
                         audioUrl: item.audioUrl || null,
                         audio: null
                     };
@@ -1374,6 +1465,14 @@ async function ensureBlankImage() {
                         const blob = await getBlob(seq.imgKey);
                         if (blob) {
                             seq.imgUrl = URL.createObjectURL(blob);
+                        }
+                    }
+                    if (seq.vidKey) {
+                        const vblob = await getBlob(seq.vidKey);
+                        if (vblob) {
+                            seq.vidUrl = URL.createObjectURL(vblob);
+                        } else {
+                            seq.vidKey = null;
                         }
                     }
                     if (seq.audioKey) {
@@ -1432,10 +1531,10 @@ async function ensureBlankImage() {
                 const hasText = !!((seq.text && seq.text.trim().length > 0) || (seq.title && seq.title.trim().length > 0));
                 html += '<button class="btn' + (hasText ? ' texte-rempli' : '') + '" id="btnT' + idx + '" onclick="ouvrirModal(' + idx + ')">TXT</button>';
                 const bgStyle = seq.imgUrl ? 'background-image: url(' + seq.imgUrl + ')' : '';
-                html += '<button class="btn" id="btnI' + idx + '" onclick="ouvrirImageModal(' + idx + ')" style="' + bgStyle + '"></button>';
+                html += '<button class="btn' + (seq.vidUrl ? ' vid-badge' : '') + '" id="btnI' + idx + '" onclick="ouvrirImageModal(' + idx + ')" style="' + bgStyle + '"></button>';
                 html += '<button class="btn" id="btnA' + idx + '" onclick="pasteAudioUrl(' + idx + ')">🔊</button>';
                 html += '<button class="btn delete-btn" onclick="deleteRow(' + idx + ')">✖</button>';
-                html += '<input type="file" id="i' + idx + '" accept="image/*" multiple style="display:none" onchange="handleFile(this, ' + idx + ', \'img\')">';
+                html += '<input type="file" id="i' + idx + '" accept="image/*,video/*,.mp4,.m4v,.mov,.webm,.mkv,.3gp,.avi" multiple style="display:none" onchange="handleFile(this, ' + idx + ', \'img\')">';
                 row.innerHTML = html;
                 if (seq.audio || seq.audioUrl) {
                     const btnA = row.querySelector('#btnA' + idx);
@@ -1484,10 +1583,10 @@ async function ensureBlankImage() {
             const hasText = !!((seq.text && seq.text.trim().length > 0) || (seq.title && seq.title.trim().length > 0));
             html += '<button class="btn' + (hasText ? ' texte-rempli' : '') + '" id="btnT' + id + '" onclick="ouvrirModal(' + id + ')">TXT</button>';
             const bgStyle = seq.imgUrl ? 'background-image: url(' + seq.imgUrl + ')' : '';
-            html += '<button class="btn" id="btnI' + id + '" onclick="document.getElementById(\'i' + id + '\').click()" style="' + bgStyle + '"></button>';
+            html += '<button class="btn' + (seq.vidUrl ? ' vid-badge' : '') + '" id="btnI' + id + '" onclick="ouvrirImageModal(' + id + ')" style="' + bgStyle + '"></button>';
             html += '<button class="btn" id="btnA' + id + '" onclick="pasteAudioUrl(' + id + ')">🔊</button>';
             html += '<button class="btn delete-btn" onclick="deleteRow(' + id + ')">✖</button>';
-            html += '<input type="file" id="i' + id + '" accept="image/*" multiple style="display:none" onchange="handleFile(this, ' + id + ', \'img\')">';
+            html += '<input type="file" id="i' + id + '" accept="image/*,video/*,.mp4,.m4v,.mov,.webm,.mkv,.3gp,.avi" multiple style="display:none" onchange="handleFile(this, ' + id + ', \'img\')">';
             row.innerHTML = html;
             if (seq.audio || seq.audioUrl) {
                 const btnA = row.querySelector('#btnA' + id);
@@ -1732,6 +1831,7 @@ function initDragReorder() {
             if (seqToDelete.imgKey) {
                 if (seqToDelete.imgUrl) URL.revokeObjectURL(seqToDelete.imgUrl);
             }
+            if (seqToDelete.vidUrl) URL.revokeObjectURL(seqToDelete.vidUrl);
             if (seqToDelete.audioKey) {
                 if (seqToDelete.audioUrl) URL.revokeObjectURL(seqToDelete.audioUrl);
                 if (seqToDelete.audio) seqToDelete.audio.pause();
@@ -1768,8 +1868,13 @@ function initDragReorder() {
                 }
                 let pos = getInsertIndex();
                 for (let file of files) {
-                    await createRowWithImage(file, pos);
-                    pos++;
+                    if (isVideoFile(file)) {
+                        const added = await createRowWithVideo(file, pos);
+                        if (added) pos++;
+                    } else {
+                        await createRowWithImage(file, pos);
+                        pos++;
+                    }
                 }
                 createRow();
                 smartSplitAmbiance();
@@ -1779,10 +1884,18 @@ function initDragReorder() {
             
             const file = files[0];
             if (type === 'img') {
+                if (isVideoFile(file)) {
+                    await applyVideoToRow(file, id);
+                    return;
+                }
                 pushToHistory();
                 const seq = sequences[id];
                 if (!seq) return;
                 if (seq.imgUrl) URL.revokeObjectURL(seq.imgUrl);
+                // Une image remplace la vidéo éventuelle de la ligne
+                if (seq.vidUrl) URL.revokeObjectURL(seq.vidUrl);
+                seq.vidKey = null;
+                seq.vidUrl = null;
                 const imgKey = await storeBlob(file, 'img');
                 const imgUrl = URL.createObjectURL(file);
                 seq.imgKey = imgKey;
@@ -1791,13 +1904,19 @@ function initDragReorder() {
                 smartSplitAmbiance();
                 saveToLocalStorage();
             } else if (type === 'audio') {
-                pushToHistory();
                 const seq = sequences[id];
                 if (!seq) return;
+                showToast("Lecture du son…");
+                const prepared = await prepareAudioBlob(file);
+                if (!prepared) {
+                    showToast("Impossible de lire le son de ce fichier");
+                    return;
+                }
+                pushToHistory();
                 if (seq.audioUrl && seq.audioUrl.startsWith('blob:')) URL.revokeObjectURL(seq.audioUrl);
                 if (seq.audio) seq.audio.pause();
-                const audioKey = await storeBlob(file, 'audio');
-                const audioUrl = URL.createObjectURL(file);
+                const audioKey = await storeBlob(prepared.blob, 'audio');
+                const audioUrl = URL.createObjectURL(prepared.blob);
                 seq.audioKey = audioKey;
                 seq.audioUrl = audioUrl;
                 seq.audio = new Audio(audioUrl);
@@ -1901,43 +2020,385 @@ function setAmbiance(src) {
 }
 async function handleAmbianceFile(file) {
     if (!file) return;
-    // Audio ou vidéo : pour une vidéo, seule la piste son est utilisée
-    if (file.type && file.type.indexOf('audio/') !== 0 && file.type.indexOf('video/') !== 0) {
-        showToast("Choisis un fichier audio ou vidéo");
+    if (!isMediaFile(file)) {
+        showToast("Choisis un fichier audio (MP3, FLAC, WAV…) ou vidéo");
         return;
     }
-    const isVideo = !!(file.type && file.type.indexOf('video/') === 0);
+    const isVideo = isVideoFile(file);
     showToast("Lecture du fichier…");
-    let blob = file;
-    const playable = await probeMediaPlayable(file);
-    if (!playable) {
-        // Lecture directe impossible (codec vidéo non géré, etc.) : on extrait le son et on le convertit
-        try {
-            blob = await extractAudioToWav(file);
-        } catch (e) {
-            showToast("Impossible de lire le son de ce fichier");
-            return;
-        }
+    const prepared = await prepareAudioBlob(file);
+    if (!prepared) {
+        showToast("Impossible de lire le son de ce fichier");
+        return;
     }
     const oldKey = localStorage.getItem('multimediaAppAmbianceKey');
-    const key = await storeBlob(blob, 'ambiance');
+    const key = await storeBlob(prepared.blob, 'ambiance');
     localStorage.setItem('multimediaAppAmbianceKey', key);
     localStorage.removeItem('multimediaAppAmbianceUrl');
     if (oldKey) await deleteBlob(oldKey);
-    setAmbiance(URL.createObjectURL(blob));
+    setAmbiance(URL.createObjectURL(prepared.blob));
     smartSplitAmbiance();
-    if (isVideo || !playable) {
-        showToast(playable ? "Son de la vidéo utilisé comme ambiance" : "Son extrait de la vidéo");
+    if (isVideo) {
+        showToast(prepared.converted ? "Son extrait de la vidéo" : "Son de la vidéo utilisé comme ambiance");
+    } else if (prepared.converted) {
+        showToast("Fichier converti pour la lecture");
     }
 }
 function pickAudioFile(onPick) {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'audio/*,video/*';
+    // Les extensions sont listées pour que FLAC et les autres formats apparaissent dans tous les sélecteurs
+    input.accept = 'audio/*,video/*,.flac,.mp3,.wav,.ogg,.oga,.opus,.m4a,.aac,.weba,.mp4,.m4v,.mov,.webm,.mkv';
     input.onchange = () => {
         if (input.files && input.files.length > 0) onPick(input);
     };
     input.click();
+}
+function mediaExt(file) {
+    const name = ((file && file.name) || '').toLowerCase();
+    return name.indexOf('.') >= 0 ? name.split('.').pop() : '';
+}
+function isVideoFile(file) {
+    if (!file) return false;
+    const t = file.type || '';
+    if (t.indexOf('video/') === 0) return true;
+    if (t.indexOf('audio/') === 0 || t.indexOf('image/') === 0) return false;
+    const known = MEDIA_TYPES[mediaExt(file)];
+    return !!(known && known.indexOf('video/') === 0);
+}
+function isMediaFile(file) {
+    if (!file) return false;
+    const t = file.type || '';
+    if (t.indexOf('audio/') === 0 || t.indexOf('video/') === 0) return true;
+    return !!MEDIA_TYPES[mediaExt(file)];
+}
+function normalizeMediaFile(file) {
+    if (!file) return file;
+    const known = MEDIA_TYPES[mediaExt(file)];
+    const t = file.type || '';
+    // Type absent ou générique (cas fréquent du FLAC) : on le déduit de l'extension
+    if (known && (!t || t === 'application/octet-stream')) {
+        return new Blob([file], { type: known });
+    }
+    return file;
+}
+async function prepareAudioBlob(file) {
+    // Retourne un son lisible par le navigateur (FLAC, son d'une vidéo, etc.) ou null
+    const blob = normalizeMediaFile(file);
+    if (await probeMediaPlayable(blob)) {
+        return { blob: blob, converted: false };
+    }
+    try {
+        return { blob: await extractAudioToWav(blob), converted: true };
+    } catch (e) {
+        return null;
+    }
+}
+function probeVideo(file) {
+    // Lit la vidéo : durée, présence de son (si le navigateur l'indique) et image d'aperçu
+    // La vidéo d'origine n'est jamais modifiée : seule la miniature est une copie
+    return new Promise((resolve) => {
+        const url = URL.createObjectURL(file);
+        const v = document.createElement('video');
+        // Élément invisible mais dans la page : les téléphones ne chargent pas toujours une vidéo détachée
+        v.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+        let done = false;
+        let started = false;
+        let metaReady = false;
+        let timer = null;
+        let stepTimer = null;
+        let duration = 0;
+        let hasAudio = null;
+        const finish = (res) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            clearTimeout(stepTimer);
+            v.onloadedmetadata = null;
+            v.onloadeddata = null;
+            v.onseeked = null;
+            v.ontimeupdate = null;
+            v.onerror = null;
+            try { v.pause(); } catch (e) {}
+            v.removeAttribute('src');
+            try { v.load(); } catch (e) {}
+            if (v.parentNode) v.parentNode.removeChild(v);
+            URL.revokeObjectURL(url);
+            resolve(res);
+        };
+        const readMeta = () => {
+            duration = isFinite(v.duration) ? v.duration : 0;
+            if (typeof v.mozHasAudio === 'boolean') {
+                hasAudio = v.mozHasAudio;
+            } else if (v.audioTracks && typeof v.audioTracks.length === 'number') {
+                hasAudio = v.audioTracks.length > 0;
+            }
+        };
+        const capture = () => {
+            if (done) return;
+            clearTimeout(stepTimer);
+            readMeta();
+            const w0 = v.videoWidth;
+            const h0 = v.videoHeight;
+            if (!w0 || !h0) {
+                // Aucune image décodable : codec non géré par ce navigateur
+                finish(null);
+                return;
+            }
+            const scale = Math.min(1, 1920 / Math.max(w0, h0));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(w0 * scale));
+            canvas.height = Math.max(1, Math.round(h0 * scale));
+            const ctx = canvas.getContext('2d');
+            let drawn = false;
+            try {
+                ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+                drawn = true;
+            } catch (e) {}
+            if (!drawn) {
+                // Image non récupérable : on garde la vidéo avec une miniature noire
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+            canvas.toBlob((blob) => {
+                if (!blob) {
+                    finish(null);
+                    return;
+                }
+                finish({ poster: blob, duration: duration, hasAudio: hasAudio, placeholder: !drawn });
+            }, 'image/jpeg', 0.92);
+        };
+        const goSeek = () => {
+            if (started || done) return;
+            started = true;
+            const doSeek = () => {
+                const d = isFinite(v.duration) ? v.duration : 0;
+                duration = d;
+                const t = d > 0 ? Math.min(0.1, d / 10) : 0.05;
+                v.onseeked = () => {
+                    v.onseeked = null;
+                    capture();
+                };
+                stepTimer = setTimeout(capture, 3000);
+                try {
+                    v.currentTime = Math.max(0.01, t);
+                } catch (e) {
+                    capture();
+                }
+            };
+            if (v.duration === Infinity) {
+                // WebM enregistré par le navigateur : on va à la fin pour obtenir la vraie durée
+                v.ontimeupdate = () => {
+                    v.ontimeupdate = null;
+                    doSeek();
+                };
+                stepTimer = setTimeout(doSeek, 3000);
+                try { v.currentTime = 1e101; } catch (e) { doSeek(); }
+            } else {
+                doSeek();
+            }
+        };
+        v.muted = true;
+        v.playsInline = true;
+        v.preload = 'auto';
+        v.onerror = () => finish(null);
+        v.onloadedmetadata = () => {
+            metaReady = true;
+            readMeta();
+            // Si les premières images tardent (gros fichier), on lance quand même la capture
+            stepTimer = setTimeout(goSeek, 2500);
+        };
+        v.onloadeddata = () => {
+            clearTimeout(stepTimer);
+            goSeek();
+        };
+        // Délai large pour les grosses vidéos
+        timer = setTimeout(() => {
+            if (metaReady && v.videoWidth) capture();
+            else finish(null);
+        }, 30000);
+        document.body.appendChild(v);
+        v.src = url;
+    });
+}
+function askVideoSound(hasOldSound) {
+    // Retourne true (avec le son), false (sans le son) ou null (annulé)
+    return new Promise((resolve) => {
+        const modal = document.getElementById('soundModal');
+        const msg = document.getElementById('soundMsg');
+        const yes = document.getElementById('soundYes');
+        const no = document.getElementById('soundNo');
+        const cancel = document.getElementById('soundCancel');
+        if (!modal || !msg || !yes || !no || !cancel) {
+            resolve(false);
+            return;
+        }
+        msg.textContent = hasOldSound
+            ? "Prendre aussi le son de cette vidéo ? Il remplacera le son actuel de la ligne. Sans le son, la ligne garde son son actuel."
+            : "Prendre aussi le son de cette vidéo ? Il sera placé dans le son de la ligne. Sans le son, la ligne reste muette (tu pourras lui ajouter un son avec 🔊).";
+        const finish = (value) => {
+            modal.style.display = 'none';
+            modal.onclick = null;
+            yes.onclick = null;
+            no.onclick = null;
+            cancel.onclick = null;
+            document.removeEventListener('keydown', onKey);
+            resolve(value);
+        };
+        const onKey = (e) => {
+            if (e.key === 'Escape') finish(null);
+        };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => {
+            if (e.target === modal) finish(null);
+        };
+        yes.onclick = () => finish(true);
+        no.onclick = () => finish(false);
+        cancel.onclick = () => finish(null);
+        modal.style.display = 'flex';
+    });
+}
+async function prepareVideoAssets(file, hasOldSound) {
+    const media = normalizeMediaFile(file);
+    showToast("Lecture de la vidéo…");
+    const info = await probeVideo(media);
+    if (!info) {
+        showToast("Vidéo non lisible par ce navigateur (essaie un MP4 H.264 ou un WebM)");
+        return null;
+    }
+    let keepSound = false;
+    if (info.hasAudio === false) {
+        showToast("Cette vidéo n'a pas de son");
+    } else {
+        keepSound = await askVideoSound(hasOldSound);
+        if (keepSound === null) return null;
+    }
+    let audioBlob = null;
+    let audioShared = false;
+    if (keepSound) {
+        showToast("Extraction du son…");
+        const prepared = await prepareAudioBlob(media);
+        if (prepared) {
+            audioBlob = prepared.blob;
+            // Si le son se lit directement dans la vidéo, on ne la stocke qu'une seule fois
+            audioShared = !prepared.converted;
+        } else {
+            showToast("Aucun son lisible dans cette vidéo : ajoutée sans son");
+        }
+    }
+    const vidKey = await storeBlob(media, 'vid');
+    const imgKey = await storeBlob(info.poster, 'img');
+    let audioKey = null;
+    if (audioBlob) {
+        audioKey = audioShared ? vidKey : await storeBlob(audioBlob, 'audio');
+    }
+    return {
+        media: media,
+        info: info,
+        vidKey: vidKey,
+        imgKey: imgKey,
+        audioKey: audioKey,
+        audioBlob: audioBlob,
+        keepSound: !!audioBlob
+    };
+}
+function attachVideoAssets(seq, assets) {
+    if (seq.imgUrl) URL.revokeObjectURL(seq.imgUrl);
+    if (seq.vidUrl) URL.revokeObjectURL(seq.vidUrl);
+    seq.imgKey = assets.imgKey;
+    seq.imgUrl = URL.createObjectURL(assets.info.poster);
+    seq.vidKey = assets.vidKey;
+    seq.vidUrl = URL.createObjectURL(assets.media);
+    if (assets.audioKey && assets.audioBlob) {
+        if (seq.audio) seq.audio.pause();
+        if (seq.audioUrl && seq.audioUrl.startsWith('blob:')) URL.revokeObjectURL(seq.audioUrl);
+        seq.audioKey = assets.audioKey;
+        seq.audioUrl = URL.createObjectURL(assets.audioBlob);
+        seq.audio = new Audio(seq.audioUrl);
+    }
+    // Sans ambiance, la ligne reprend la durée de la vidéo (de 1 à 30 s)
+    const hasAmb = !!(ambianceAudio && isFinite(ambianceAudio.duration) && ambianceAudio.duration > 0);
+    if (!hasAmb && assets.info.duration > 0) {
+        const d = Math.max(1, Math.min(30, Math.round(assets.info.duration * 10) / 10));
+        seq.mode = String(d);
+        seq.pref = Math.round(d * 1000);
+    }
+}
+async function applyVideoToRow(file, id) {
+    if (isPlaying) return;
+    const before = sequences[id];
+    if (!before) return;
+    const hasOldSound = !!(before.audio || before.audioUrl);
+    const assets = await prepareVideoAssets(file, hasOldSound);
+    if (!assets) return;
+    const seq = sequences[id];
+    if (!seq) return;
+    pushToHistory();
+    attachVideoAssets(seq, assets);
+    rebuildDOM();
+    smartSplitAmbiance();
+    saveToLocalStorage();
+    showToast(assets.keepSound ? "Vidéo ajoutée avec son" : "Vidéo ajoutée");
+}
+async function createRowWithVideo(file, insertAt) {
+    if (isPlaying) return false;
+    const assets = await prepareVideoAssets(file, false);
+    if (!assets) return false;
+    pushToHistory();
+    const id = (typeof insertAt === 'number')
+        ? Math.max(0, Math.min(insertAt, sequences.length))
+        : getInsertIndex();
+    const newSeq = {
+        id: id,
+        mode: "3",
+        pref: 0,
+        title: "",
+        text: "",
+        imgKey: null,
+        audioKey: null,
+        vidKey: null,
+        imgUrl: null,
+        vidUrl: null,
+        audioUrl: null,
+        audio: null
+    };
+    attachVideoAssets(newSeq, assets);
+    sequences.splice(id, 0, newSeq);
+    rebuildDOM();
+    smartSplitAmbiance();
+    saveToLocalStorage();
+    return true;
+}
+function showBgMedia(bg, seq) {
+    const vid = document.getElementById('bgVideo');
+    bg.classList.remove('img-on');
+    bg.classList.remove('vid-on');
+    bg.style.setProperty('--bg-img', 'url("' + seq.imgUrl + '")');
+    if (vid) {
+        if (seq.vidUrl) {
+            if (vid.getAttribute('data-src') !== seq.vidUrl) {
+                vid.src = seq.vidUrl;
+                vid.setAttribute('data-src', seq.vidUrl);
+            }
+            // Le son de la vidéo passe par le son de la ligne : l'image reste muette
+            vid.muted = true;
+            vid.loop = true;
+            try { vid.currentTime = 0; } catch (e) {}
+            bg.classList.add('has-video');
+            const p = vid.play();
+            if (p && p.catch) p.catch(() => {});
+        } else {
+            vid.pause();
+            bg.classList.remove('has-video');
+        }
+    }
+    void bg.offsetWidth;
+    bg.classList.add('img-on');
+    if (seq.vidUrl) bg.classList.add('vid-on');
+}
+function hideBgMedia(bg) {
+    bg.classList.remove('img-on');
+    bg.classList.remove('vid-on');
 }
 function probeMediaPlayable(file) {
     // Teste si le navigateur sait lire directement ce fichier (son seul)
@@ -2512,6 +2973,7 @@ function captureState() {
         title: seq.title || "",
         text: seq.text,
         imgKey: seq.imgKey,
+        vidKey: seq.vidKey || null,
         audioKey: seq.audioKey,
         audioUrl: seq.audioUrl || null
     }));
@@ -2530,6 +2992,7 @@ function captureState() {
             if (!state) return;
             for (let seq of sequences) {
                 if (seq.imgUrl) URL.revokeObjectURL(seq.imgUrl);
+                if (seq.vidUrl) URL.revokeObjectURL(seq.vidUrl);
                 if (seq.audioUrl && seq.audioUrl.startsWith('blob:')) URL.revokeObjectURL(seq.audioUrl);
                 if (seq.audio) seq.audio.pause();
             }
@@ -2539,6 +3002,16 @@ function captureState() {
                 if (item.imgKey) {
                     const blob = await getBlob(item.imgKey);
                     if (blob) imgUrl = URL.createObjectURL(blob);
+                }
+                let vidUrl = null;
+                let vidKey = item.vidKey || null;
+                if (vidKey) {
+                    const vblob = await getBlob(vidKey);
+                    if (vblob) {
+                        vidUrl = URL.createObjectURL(vblob);
+                    } else {
+                        vidKey = null;
+                    }
                 }
                 let audioUrl = item.audioUrl || null;
                 let audioObj = null;
@@ -2558,8 +3031,10 @@ function captureState() {
                     title: item.title || "",
                     text: item.text,
                     imgKey: item.imgKey,
+                    vidKey: vidKey,
                     audioKey: item.audioKey,
                     imgUrl: imgUrl,
+                    vidUrl: vidUrl,
                     audioUrl: audioUrl,
                     audio: audioObj
                 };
@@ -2605,6 +3080,7 @@ function updateHistoryButtons() {
                 pushToHistory();
                 for (let seq of sequences) {
                     if (seq.imgUrl) URL.revokeObjectURL(seq.imgUrl);
+                    if (seq.vidUrl) URL.revokeObjectURL(seq.vidUrl);
                     if (seq.audioUrl && seq.audioUrl.startsWith('blob:')) URL.revokeObjectURL(seq.audioUrl);
                     if (seq.audio) seq.audio.pause();
                 }
@@ -2728,6 +3204,7 @@ function ouvrirImageModal(id) {
     }
     const modal = document.getElementById('imgModal');
     const pic = document.getElementById('imgModalPic');
+    const vid = document.getElementById('imgModalVid');
     const caption = document.getElementById('imgModalCaption');
     if (!modal || !pic) return;
     const filled = [];
@@ -2738,8 +3215,20 @@ function ouvrirImageModal(id) {
     let role = '';
     if (filled.length > 0 && id === filled[0]) role = 'Intro';
     else if (filled.length > 1 && id === filled[filled.length - 1]) role = 'Outro';
-    if (caption) caption.textContent = (role ? role + ' · ' : '') + 'Image ' + n + ' / ' + filled.length;
+    if (caption) caption.textContent = (role ? role + ' · ' : '') + (seq.vidUrl ? 'Vidéo ' : 'Image ') + n + ' / ' + filled.length;
     pic.src = seq.imgUrl;
+    if (vid) {
+        if (seq.vidUrl) {
+            pic.style.display = 'none';
+            vid.src = seq.vidUrl;
+            vid.style.display = 'block';
+        } else {
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.style.display = 'none';
+            pic.style.display = 'block';
+        }
+    }
     modal.dataset.seqId = String(id);
     modal.style.display = 'flex';
 }
@@ -2750,6 +3239,13 @@ function fermerImageModal() {
     delete modal.dataset.seqId;
     const pic = document.getElementById('imgModalPic');
     if (pic) pic.removeAttribute('src');
+    const vid = document.getElementById('imgModalVid');
+    if (vid) {
+        vid.pause();
+        vid.removeAttribute('src');
+        try { vid.load(); } catch (e) {}
+        vid.style.display = 'none';
+    }
 }
 function changerImageModal() {
     const modal = document.getElementById('imgModal');
@@ -2775,7 +3271,7 @@ async function lienImageModal() {
         return;
     }
     if (!/^https?:\/\/\S+$/i.test(clipText)) {
-        showToast("Aucun lien d'image dans le presse-papiers");
+        showToast("Aucun lien d'image ou de vidéo dans le presse-papiers");
         return;
     }
     const label = btn.innerText;
@@ -2785,16 +3281,17 @@ async function lienImageModal() {
         const resp = await fetch(clipText);
         if (!resp.ok) throw new Error("http " + resp.status);
         const blob = await resp.blob();
-        if (!blob.type || blob.type.indexOf('image/') !== 0) {
-            showToast("Ce lien ne pointe pas vers une image");
+        const isVid = !!(blob.type && blob.type.indexOf('video/') === 0);
+        const isImg = !!(blob.type && blob.type.indexOf('image/') === 0);
+        if (!isVid && !isImg) {
+            showToast("Ce lien ne pointe pas vers une image ou une vidéo");
             return;
         }
         await handleFile({ files: [blob] }, id, 'img');
-        const pic = document.getElementById('imgModalPic');
-        if (pic && sequences[id] && sequences[id].imgUrl) pic.src = sequences[id].imgUrl;
-        showToast("Image remplacée");
+        if (sequences[id]) ouvrirImageModal(id);
+        if (isImg) showToast("Image remplacée");
     } catch (e) {
-        showToast("Image inaccessible (lien invalide ou accès bloqué)");
+        showToast("Fichier inaccessible (lien invalide ou accès bloqué)");
     } finally {
         btn.disabled = false;
         btn.innerText = label;
@@ -2856,7 +3353,11 @@ function closeConfirm() {
             const bgEl = document.getElementById('bgDisplay');
             bgEl.style.display = 'none';
             bgEl.classList.remove('img-on');
+            bgEl.classList.remove('vid-on');
+            bgEl.classList.remove('has-video');
             bgEl.classList.remove('kb');
+            const bgVid = document.getElementById('bgVideo');
+            if (bgVid) bgVid.pause();
             const pbEl = document.getElementById('progressBar');
             if (pbEl) {
                 pbEl.style.transition = 'none';
@@ -3117,11 +3618,8 @@ function rampAmbiance(target, durationMs) {
                         }, 680);
                     }, 8000);
                 }
-                // Apparition de l'image en fondu bref
-                bg.classList.remove('img-on');
-                bg.style.setProperty('--bg-img', 'url("' + seq.imgUrl + '")');
-                void bg.offsetWidth;
-                bg.classList.add('img-on');
+                // Apparition de l'image (ou de la vidéo) en fondu bref
+                showBgMedia(bg, seq);
                 if (appOptions.haptic && navigator.vibrate) {
                     try { navigator.vibrate(12); } catch (e) {}
                 }
@@ -3149,8 +3647,12 @@ function rampAmbiance(target, durationMs) {
                         delay = Math.max(20, Math.min(delay, Math.max(20, remainingTotalMs - fadeReserveMs)));
                     }
                 }
-                // Zoom doux / dérive : l'image n'est jamais figée
-                applyMotion(bg, i, delay);
+                // Zoom doux / dérive pour les images ; une vidéo bouge déjà d'elle-même
+                if (seq.vidUrl) {
+                    bg.classList.remove('kb');
+                } else {
+                    applyMotion(bg, i, delay);
+                }
                 if (isLastActive && ambianceAudio && appOptions.fadeout) {
                     fadeAmbiance(hasAmbiance ? delay + IMG_FADE_MS : delay);
                 }
@@ -3192,7 +3694,7 @@ function rampAmbiance(target, durationMs) {
                 if (sequenceAborted) break;
                 if (isLastActive) {
                     // Disparition de la dernière image en fondu
-                    bg.classList.remove('img-on');
+                    hideBgMedia(bg);
                     titleEl.classList.remove('show');
                     textEl.style.opacity = '0';
                     if (hasAmbiance) {
@@ -3207,7 +3709,7 @@ function rampAmbiance(target, durationMs) {
                 }
                 if (hasAmbiance && performance.now() >= maxEndTimeMs - 5) break;
                 // Disparition de l'image en fondu
-                bg.classList.remove('img-on');
+                hideBgMedia(bg);
                 titleEl.classList.remove('show');
                 textEl.style.opacity = '0';
                 const fadeMs = hasAmbiance
