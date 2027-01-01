@@ -3108,6 +3108,283 @@ async function prepareExportImage(seq, size) {
     drawCover(g, img, img.naturalWidth, img.naturalHeight, c.width, c.height);
     return c;
 }
+function createGlPass(gl, fragment) {
+    // Petit programme graphique qui remplit toute la surface
+    const shader = (type, source) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, source);
+        gl.compileShader(s);
+        return s;
+    };
+    const program = gl.createProgram();
+    gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
+        void main() {
+            vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+            gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+        }`));
+    gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        precision highp int;
+        ` + fragment));
+    gl.linkProgram(program);
+    return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
+}
+function createGlTexture(gl) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+}
+function createYuvWriter(canvas) {
+    // Convertit chaque image au standard vidéo (BT.709, plage 16-235), lu de la même façon par tous les appareils
+    const MB = window.Mediabunny;
+    const W = canvas.width;
+    const H = canvas.height;
+    if (W % 8 !== 0 || H % 2 !== 0) return null;
+    const surface = document.createElement('canvas');
+    surface.width = 1;
+    surface.height = 1;
+    const gl = surface.getContext('webgl2', { alpha: false, antialias: false });
+    if (!gl || gl.getParameter(gl.MAX_TEXTURE_SIZE) < Math.max(W, H)) return null;
+    const luma = createGlPass(gl, `
+        uniform sampler2D src;
+        out vec4 o;
+        float y(ivec2 p) {
+            return (16.0 + 219.0 * dot(texelFetch(src, p, 0).rgb, vec3(0.2126, 0.7152, 0.0722))) / 255.0;
+        }
+        void main() {
+            ivec2 p = ivec2(int(gl_FragCoord.x) * 4, int(gl_FragCoord.y));
+            o = vec4(y(p), y(p + ivec2(1, 0)), y(p + ivec2(2, 0)), y(p + ivec2(3, 0)));
+        }`);
+    const chroma = createGlPass(gl, `
+        uniform sampler2D src;
+        uniform vec3 k;
+        out vec4 o;
+        vec3 at(int x, int y) {
+            return texelFetch(src, ivec2(clamp(x, 0, ${W - 1}), y), 0).rgb;
+        }
+        float c(ivec2 p) {
+            vec3 a = at(p.x - 1, p.y) + 2.0 * at(p.x, p.y) + at(p.x + 1, p.y);
+            vec3 b = at(p.x - 1, p.y + 1) + 2.0 * at(p.x, p.y + 1) + at(p.x + 1, p.y + 1);
+            return (128.0 + 224.0 * dot((a + b) / 8.0, k)) / 255.0;
+        }
+        void main() {
+            ivec2 p = ivec2(int(gl_FragCoord.x) * 8, int(gl_FragCoord.y) * 2);
+            o = vec4(c(p), c(p + ivec2(2, 0)), c(p + ivec2(4, 0)), c(p + ivec2(6, 0)));
+        }`);
+    if (!luma || !chroma) return null;
+    const src = createGlTexture(gl);
+    const makeTarget = (w, h) => {
+        const tex = createGlTexture(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        const fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        return { fb: fb, w: w, h: h };
+    };
+    const yTarget = makeTarget(W / 4, H);
+    const cTarget = makeTarget(W / 8, H / 2);
+    const k = gl.getUniformLocation(chroma, 'k');
+    const size = W * H;
+    const data = new Uint8Array(size * 1.5);
+    gl.disable(gl.DITHER);
+    const run = (program, target, offset) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
+        gl.viewport(0, 0, target.w, target.h);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, target.w, target.h, gl.RGBA, gl.UNSIGNED_BYTE, data, offset);
+    };
+    return {
+        sample: (timestamp, duration) => {
+            if (gl.isContextLost()) throw new Error('carte graphique saturée');
+            gl.bindTexture(gl.TEXTURE_2D, src);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+            gl.useProgram(luma);
+            run(luma, yTarget, 0);
+            gl.useProgram(chroma);
+            gl.uniform3f(k, -0.2126 / 1.8556, -0.7152 / 1.8556, 0.5);
+            run(chroma, cTarget, size);
+            gl.uniform3f(k, 0.5, -0.7152 / 1.5748, -0.0722 / 1.5748);
+            run(chroma, cTarget, size * 1.25);
+            return new MB.VideoSample(new VideoFrame(data, {
+                format: 'I420',
+                codedWidth: W,
+                codedHeight: H,
+                timestamp: Math.round(timestamp * 1e6),
+                duration: Math.round(duration * 1e6),
+                colorSpace: { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false }
+            }), { timestamp: timestamp, duration: duration });
+        },
+        close: () => {
+            const ext = gl.getExtension('WEBGL_lose_context');
+            if (ext) ext.loseContext();
+        }
+    };
+}
+function isHdrTransfer(colorSpace) {
+    return !!colorSpace && (colorSpace.transfer === 'pq' || colorSpace.transfer === 'hlg');
+}
+async function fixTrackColors(track) {
+    // Étiquette « PAL » (courante sur Android) : les lecteurs l'ignorent, on fait pareil
+    try {
+        const cs = await track.getColorSpace();
+        if (cs && cs.primaries === 'bt470bg' && !isHdrTransfer(cs)) cs.primaries = 'bt709';
+    } catch (e) {}
+}
+function createHdrFixer(w, h) {
+    // HDR vers couleurs normales : teintes exactes, hautes lumières adoucies au lieu d'être brûlées
+    const surface = document.createElement('canvas');
+    surface.width = w;
+    surface.height = h;
+    const gl = surface.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
+    if (!gl || gl.getParameter(gl.MAX_TEXTURE_SIZE) < Math.max(w, h)) return null;
+    const program = createGlPass(gl, `
+        uniform sampler2D exact;
+        uniform sampler2D soft;
+        out vec4 o;
+        void main() {
+            ivec2 p = ivec2(int(gl_FragCoord.x), ${h - 1} - int(gl_FragCoord.y));
+            vec3 a = texelFetch(exact, p, 0).rgb;
+            vec3 b = texelFetch(soft, p, 0).rgb;
+            float m = max(max(b.r, b.g), max(b.b, 0.001));
+            float u = clamp((m - 0.53) / 0.47, 0.0, 1.0);
+            float lit = 0.722 + 0.278 * (1.0 - pow(1.0 - u, 2.31));
+            o = vec4(mix(a, b * (lit / m), smoothstep(0.45, 0.55, m)), 1.0);
+        }`);
+    if (!program) return null;
+    const exact = createGlTexture(gl);
+    const soft = createGlTexture(gl);
+    const flat = document.createElement('canvas');
+    flat.width = w;
+    flat.height = h;
+    const fctx = flat.getContext('2d', { alpha: false });
+    gl.useProgram(program);
+    gl.uniform1i(gl.getUniformLocation(program, 'exact'), 0);
+    gl.uniform1i(gl.getUniformLocation(program, 'soft'), 1);
+    gl.viewport(0, 0, w, h);
+    return {
+        canvas: surface,
+        draw: (frame) => {
+            fctx.drawImage(frame, 0, 0, w, h);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, exact);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, soft);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, flat);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        },
+        isNeeded: () => {
+            // Certains appareils rendent déjà le HDR correctement : on compare les deux rendus
+            const t = document.createElement('canvas');
+            t.width = 48;
+            t.height = 48;
+            const g = t.getContext('2d', { willReadFrequently: true });
+            const read = (source) => {
+                g.drawImage(source, 0, 0, 48, 48);
+                return g.getImageData(0, 0, 48, 48).data;
+            };
+            const a = read(surface);
+            const b = read(flat);
+            let sa = 0;
+            let sb = 0;
+            for (let i = 0; i < a.length; i += 4) {
+                const v = Math.max(b[i], b[i + 1], b[i + 2]);
+                if (v < 30 || v > 110) continue;
+                sa += a[i] + a[i + 1] + a[i + 2];
+                sb += b[i] + b[i + 1] + b[i + 2];
+            }
+            return sb === 0 ? null : sa / sb > 1.15;
+        },
+        close: () => {
+            const ext = gl.getExtension('WEBGL_lose_context');
+            if (ext) ext.loseContext();
+        }
+    };
+}
+function createFramePainter() {
+    // Dessine une image de la vidéo d'origine avec ses vraies couleurs
+    const MB = window.Mediabunny;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    let fixer = null;
+    let hdrMode = 'unknown';
+    const paintHdr = (sample, frame) => {
+        const w = frame.displayWidth;
+        const h = frame.displayHeight;
+        if (!fixer) fixer = createHdrFixer(w, h);
+        if (!fixer) {
+            hdrMode = 'off';
+            return false;
+        }
+        fixer.draw(frame);
+        if (hdrMode === 'unknown') {
+            const needed = fixer.isNeeded();
+            if (needed === false) hdrMode = 'off';
+            if (needed === true) hdrMode = 'on';
+            if (needed === false) return false;
+        }
+        const fixed = new MB.VideoSample(fixer.canvas, { timestamp: 0, rotation: sample.rotation });
+        fixed.draw(ctx, 0, 0, canvas.width, canvas.height);
+        fixed.close();
+        return true;
+    };
+    let copyBuffer = null;
+    const paintPal = async (sample, frame) => {
+        // Le décodeur a gardé l'étiquette PAL : on recopie l'image sans elle
+        const rect = frame.visibleRect;
+        if (!frame.format || !rect) return false;
+        const cs = frame.colorSpace;
+        const size = frame.allocationSize();
+        if (!copyBuffer || copyBuffer.byteLength !== size) copyBuffer = new Uint8Array(size);
+        const layout = await frame.copyTo(copyBuffer);
+        const clean = new VideoFrame(copyBuffer, {
+            format: frame.format,
+            codedWidth: rect.width,
+            codedHeight: rect.height,
+            displayWidth: frame.displayWidth,
+            displayHeight: frame.displayHeight,
+            timestamp: 0,
+            layout: layout,
+            colorSpace: { primaries: 'bt709', transfer: 'bt709', matrix: cs.matrix, fullRange: cs.fullRange }
+        });
+        const fixed = new MB.VideoSample(clean, { timestamp: 0, rotation: sample.rotation });
+        fixed.draw(ctx, 0, 0, canvas.width, canvas.height);
+        fixed.close();
+        return true;
+    };
+    return {
+        paint: async (sample) => {
+            if (canvas.width !== sample.displayWidth || canvas.height !== sample.displayHeight) {
+                canvas.width = sample.displayWidth;
+                canvas.height = sample.displayHeight;
+            }
+            let frame = null;
+            let done = false;
+            try {
+                frame = sample.toVideoFrame();
+                const cs = frame.colorSpace;
+                if (isHdrTransfer(cs)) {
+                    if (hdrMode !== 'off') done = paintHdr(sample, frame);
+                } else if (cs && cs.primaries === 'bt470bg') {
+                    done = await paintPal(sample, frame);
+                }
+            } catch (e) {
+                done = false;
+            }
+            if (!done) sample.draw(ctx, 0, 0, canvas.width, canvas.height);
+            if (frame) frame.close();
+            sample.close();
+            return canvas;
+        },
+        close: () => {
+            if (fixer) fixer.close();
+        }
+    };
+}
 async function openExportVideo(seq, times) {
     // Donne, pour chaque image du MP4, l'image exacte de la vidéo d'origine (en pleine qualité)
     const MB = window.Mediabunny;
@@ -3118,17 +3395,19 @@ async function openExportVideo(seq, times) {
         if (track && await track.canDecode()) {
             const first = Math.max(0, await track.getFirstTimestamp());
             const span = Math.max(0.05, await track.computeDuration() - first);
-            const sink = new MB.CanvasSink(track, { poolSize: 3 });
-            const it = sink.canvasesAtTimestamps(times.map(t => first + (t % span)));
+            await fixTrackColors(track);
+            const it = new MB.VideoSampleSink(track).samplesAtTimestamps(times.map(t => first + (t % span)));
+            const painter = createFramePainter();
             let lastCanvas = null;
             return {
                 next: async () => {
                     const r = await it.next();
-                    if (!r.done && r.value) lastCanvas = r.value.canvas;
+                    if (!r.done && r.value) lastCanvas = await painter.paint(r.value);
                     return lastCanvas ? { src: lastCanvas, w: lastCanvas.width, h: lastCanvas.height } : null;
                 },
                 close: async () => {
                     try { await it.return(); } catch (e) {}
+                    painter.close();
                     input.dispose();
                 }
             };
@@ -3484,6 +3763,7 @@ async function lancerExport() {
     let lock = null;
     let output = null;
     let video = null;
+    let yuv = null;
     try {
         if (navigator.wakeLock) lock = await navigator.wakeLock.request('screen').catch(() => null);
         const MB = await loadMediabunny();
@@ -3515,7 +3795,8 @@ async function lancerExport() {
             format: new MB.Mp4OutputFormat({ fastStart: dest.fastStart }),
             target: dest.target
         });
-        const videoSource = new MB.CanvasSource(canvas, {
+        yuv = createYuvWriter(canvas);
+        const videoSource = new (yuv ? MB.VideoSampleSource : MB.CanvasSource)(...(yuv ? [] : [canvas]), {
             codec: 'avc',
             fullCodecString: st.support[st.quality + '_' + fps],
             bitrate: bitrate,
@@ -3574,7 +3855,13 @@ async function lancerExport() {
                 if (shot) media = { video: true, src: shot.src, w: shot.w, h: shot.h };
             }
             drawExportFrame(ctx, size, tl, tl.rows[rowIndex] || null, media, overlay, ms);
-            await videoSource.add(f / fps, 1 / fps);
+            if (yuv) {
+                const sample = yuv.sample(f / fps, 1 / fps);
+                await videoSource.add(sample);
+                sample.close();
+            } else {
+                await videoSource.add(f / fps, 1 / fps);
+            }
             const now = performance.now();
             if (now - lastUi > 200) {
                 lastUi = now;
@@ -3617,6 +3904,7 @@ async function lancerExport() {
     } finally {
         st.running = false;
         if (video) await video.close();
+        if (yuv) yuv.close();
         if (lock) lock.release().catch(() => {});
     }
 }
